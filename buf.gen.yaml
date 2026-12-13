@@ -1,7 +1,7 @@
 version: v2
 plugins:
   # generate ruby code/procedures
-  - remote: buf.build/grpc/ruby:v1.74.1
+  - remote: buf.build/grpc/ruby:v1.86.0
     out: sdk
-  - remote: buf.build/protocolbuffers/ruby:v31.1
+  - remote: buf.build/protocolbuffers/ruby:v36.2
     out: sdk
