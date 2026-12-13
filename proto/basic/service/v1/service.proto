@@ -2,10 +2,10 @@ syntax = "proto3";
 
 package basic.service.v1;
 
-option ruby_package = "Basic::Service::V1::Proto";
-
-import "io/cloudevents/v1/cloudevents.proto";
 import "google/protobuf/timestamp.proto";
+import "io/cloudevents/v1/cloudevents.proto";
+
+option ruby_package = "Basic::Service::V1::Proto";
 
 enum State {
   STATE_UNSPECIFIED = 0;

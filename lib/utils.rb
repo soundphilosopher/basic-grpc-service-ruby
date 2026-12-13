@@ -6,9 +6,9 @@ require "io/cloudevents/v1/cloudevents_pb"
 
 class Utils
   class Utils
-    # Public: build_background_response(state:, started_at:, completed_at:, responses:) -> [Basic::Service::V1::BackgroundResponse]
+    # Public: build_background_response(state:, started_at:, completed_at:, responses:) -> [Basic::Service::V1::Proto::BackgroundResponse]
     def build_background_response(state:, started_at:, completed_at:, responses:)
-      payload = Basic::Service::V1::BackgroundResponseEvent.new(
+      payload = Basic::Service::V1::Proto::BackgroundResponseEvent.new(
         state: state,
         started_at: to_ts(started_at),
         completed_at: completed_at ? to_ts(completed_at) : nil,
@@ -17,7 +17,7 @@ class Utils
 
       any = Google::Protobuf::Any.new(
         type_url: "type.googleapis.com/#{payload.class.descriptor.name}",
-        value: Basic::Service::V1::BackgroundResponseEvent.encode(payload)
+        value: Basic::Service::V1::Proto::BackgroundResponseEvent.encode(payload)
       )
 
       ce = Io::CloudEvents::V1::Proto::CloudEvent.new(
@@ -31,19 +31,19 @@ class Utils
         proto_data: any
       )
 
-      Basic::Service::V1::BackgroundResponse.new(cloud_event: ce)
+      Basic::Service::V1::Proto::BackgroundResponse.new(cloud_event: ce)
     end
 
-    # Public: fake_service_response(id, phase:) -> [Basic::Service::V1::SomeServiceResponse]
+    # Public: fake_service_response(id, phase:) -> [Basic::Service::V1::Proto::SomeServiceResponse]
     def fake_service_response(name, protocol:)
       # process
       sleep(rand(1.0..3.0))
 
-      Basic::Service::V1::SomeServiceResponse.new(
+      Basic::Service::V1::Proto::SomeServiceResponse.new(
         id: SecureRandom.uuid,
         name: name,
         version: "v1",
-        data: Basic::Service::V1::SomeServiceData.new(
+        data: Basic::Service::V1::Proto::SomeServiceData.new(
           value: protocol.to_s,
           type: "protocol"
         )
@@ -88,7 +88,7 @@ class Utils
     def preprocess(input)
       s = input.to_s.strip.downcase
       # strip leading/trailing punctuation .,!?'"
-      s.gsub(/\A[\.!?'"]+|[\.!?'"]+\z/, "")
+      s.gsub(/\A[.!?'"]+|[.!?'"]+\z/, "")
     end
 
     def sample(list)

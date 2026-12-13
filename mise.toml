@@ -1,0 +1,195 @@
+# mise.toml — one-stop setup / run / test for basic-grpc-service-ruby
+#
+#   mise install          # install toolchain (ruby, buf, grpcurl, mkcert, mkdocs)
+#   mise run setup        # bundle install + TLS certs
+#   mise run server       # start the gRPC server (TLS on $GRPC_ADDR)
+#   mise run test         # lint + full e2e run (starts/stops its own server)
+#   mise tasks            # list everything
+
+min_version = "2026.1.0"
+
+[tools]
+ruby = "4.0.10"
+buf = "1.76.0"
+grpcurl = "1.9.4"
+mkcert = "1.4.4"
+python = "3.14"
+uv = "latest" # fast backend for the pipx: tools below
+"pipx:mkdocs" = { version = "1.6.1", uvx_args = "--with mkdocs-material" }
+
+[settings]
+pipx.uvx = true
+
+[env]
+GRPC_HOST = "127.0.0.1"
+GRPC_PORT = "50443"
+GRPC_ADDR = "{{env.GRPC_HOST}}:{{env.GRPC_PORT}}"
+CERT_DIR = "{{config_root}}/certs"
+
+# ─────────────────────────────────────────────────────────────── setup ──
+
+[tasks.setup]
+description = "Install gems and create local TLS certificates"
+depends = ["bundle", "certs"]
+
+[tasks.bundle]
+description = "Install Ruby gems"
+run = "bundle install"
+sources = ["Gemfile", "Gemfile.lock", "basic-grpc-service.gemspec"]
+
+[tasks."bundle:update"]
+description = "Update all gems to their latest versions"
+run = "bundle update --all"
+
+[tasks.certs]
+description = "Generate mkcert certificates for localhost (idempotent)"
+run = """
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ -f "$CERT_DIR/local.crt" && -f "$CERT_DIR/local.key" ]]; then
+  echo "✔ certs already present in $CERT_DIR (run 'mise run certs:renew' to recreate)"
+  exit 0
+fi
+mise run certs:renew
+"""
+
+[tasks."certs:renew"]
+description = "Force re-create mkcert certificates"
+run = [
+  "mkcert -install",
+  "mkcert -cert-file \"$CERT_DIR/local.crt\" -key-file \"$CERT_DIR/local.key\" localhost 127.0.0.1 ::1",
+]
+
+# ─────────────────────────────────────────────────────────────── proto ──
+
+[tasks."proto:lint"]
+description = "Lint .proto files with buf"
+run = "buf lint"
+
+[tasks."proto:format"]
+description = "Format .proto files in place"
+run = "buf format -w"
+
+[tasks."proto:breaking"]
+description = "Check for breaking proto changes against main"
+run = "buf breaking --against '.git#branch=main'"
+
+[tasks."proto:generate"]
+description = "Regenerate the Ruby SDK in sdk/ from proto/"
+run = "buf generate --clean"
+sources = ["proto/**/*.proto", "buf.yaml", "buf.gen.yaml"]
+outputs = ["sdk/**/*.rb"]
+
+# ─────────────────────────────────────────────────────────────── ruby ──
+
+[tasks.lint]
+description = "Lint Ruby (standard) and protos (buf)"
+depends = ["proto:lint"]
+run = "bundle exec standardrb"
+
+[tasks.fmt]
+description = "Auto-fix Ruby and proto formatting"
+depends = ["proto:format"]
+run = "bundle exec standardrb --fix"
+
+# ─────────────────────────────────────────────────────────────── run ──
+
+[tasks.server]
+alias = "run"
+description = "Start the gRPC server (TLS)"
+depends = ["setup"]
+run = "bundle exec ruby server.rb"
+
+# ─────────────────────────────────────────────── grpcurl (per function) ──
+# Every call uses the mkcert root CA so TLS is verified properly.
+
+[tasks."call:list"]
+description = "List services via reflection"
+run = 'grpcurl -cacert "$(mkcert -CAROOT)/rootCA.pem" "$GRPC_ADDR" list'
+
+[tasks."call:describe"]
+description = "Describe a symbol via reflection (default: basic.v1.BasicService)"
+usage = 'arg "[symbol]" default="basic.v1.BasicService"'
+run = 'grpcurl -cacert "$(mkcert -CAROOT)/rootCA.pem" "$GRPC_ADDR" describe "${usage_symbol}"'
+
+[tasks."call:health"]
+description = "gRPC health check for basic.v1.BasicService"
+run = '''grpcurl -cacert "$(mkcert -CAROOT)/rootCA.pem" -d '{"service":"basic.v1.BasicService"}' "$GRPC_ADDR" grpc.health.v1.Health/Check'''
+
+[tasks."call:hello"]
+description = "Unary: Hello → CloudEvent"
+usage = 'arg "[name]" default="World"'
+run = '''grpcurl -cacert "$(mkcert -CAROOT)/rootCA.pem" -d "{\"message\":\"${usage_name}\"}" "$GRPC_ADDR" basic.v1.BasicService/Hello'''
+
+[tasks."call:talk"]
+description = "Bidi stream: Talk with the Eliza bot"
+run = '''
+grpcurl -cacert "$(mkcert -CAROOT)/rootCA.pem" -d @ "$GRPC_ADDR" basic.v1.BasicService/Talk <<'EOF'
+{"message":"Hello"}
+{"message":"I am learning gRPC"}
+{"message":"I need more coffee"}
+{"message":"bye"}
+EOF
+'''
+
+[tasks."call:background"]
+description = "Server stream: Background with N processes"
+usage = 'arg "[processes]" default="3"'
+run = '''grpcurl -cacert "$(mkcert -CAROOT)/rootCA.pem" -d "{\"processes\":${usage_processes}}" "$GRPC_ADDR" basic.v1.BasicService/Background'''
+
+# ─────────────────────────────────────────────────────────────── test ──
+
+[tasks."test:e2e"]
+description = "Start server, wait until healthy, call every RPC, stop server"
+depends = ["setup"]
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+LOG="$(mktemp)"
+bundle exec ruby server.rb >"$LOG" 2>&1 &
+PID=$!
+trap 'kill -TERM $PID 2>/dev/null; wait $PID 2>/dev/null || true; rm -f "$LOG"' EXIT
+
+CA="$(mkcert -CAROOT)/rootCA.pem"
+echo "⏳ waiting for server on $GRPC_ADDR ..."
+for _ in $(seq 1 50); do
+  grpcurl -cacert "$CA" -d '{"service":"basic.v1.BasicService"}' "$GRPC_ADDR" \
+    grpc.health.v1.Health/Check 2>/dev/null | grep -q SERVING && break
+  kill -0 $PID 2>/dev/null || { echo "✘ server died:"; cat "$LOG"; exit 1; }
+  sleep 0.2
+done
+
+fail=0
+check() { # name, grep-pattern, task...
+  local name="$1" pat="$2"; shift 2
+  if out="$(mise run --quiet "$@" 2>&1)" && grep -q -- "$pat" <<<"$out"; then
+    echo "✔ $name"
+  else
+    echo "✘ $name"; echo "$out" | sed 's/^/    /'; fail=1
+  fi
+}
+
+check "reflection list"   "basic.v1.BasicService" call:list
+check "health"            "SERVING"               call:health
+check "hello (unary)"     "Hello, e2e!"           call:hello e2e
+check "talk (bidi)"       '"answer"'              call:talk
+check "background (srv)"  "STATE_COMPLETE"        call:background 2
+
+if [[ $fail -ne 0 ]]; then echo; echo "── server log ──"; cat "$LOG"; fi
+exit $fail
+'''
+
+[tasks.test]
+description = "Run lint + e2e"
+depends = ["lint"]
+run = "mise run test:e2e"
+
+# ─────────────────────────────────────────────────────────────── docs ──
+
+[tasks."docs:serve"]
+description = "Serve MkDocs site with live reload"
+run = "mkdocs serve"
+
+[tasks."docs:build"]
+description = "Build MkDocs site into site/"
+run = "mkdocs build --strict"
